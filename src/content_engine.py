@@ -10,6 +10,7 @@ import re
 import sys
 import urllib.error
 import urllib.request
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +22,15 @@ DRAFTS_DIR = ROOT / "content" / "drafts"
 SELECTED_DIR = ROOT / "content" / "selected"
 TOPIC_PROMPT = ROOT / "prompts" / "topic-generator.md"
 POST_PROMPT = ROOT / "prompts" / "post-writer.md"
+
+
+def safe_project_path(value: str | Path) -> Path:
+    """Resolve a user-supplied path and require it to remain inside the repository."""
+    candidate = Path(value)
+    resolved = (candidate if candidate.is_absolute() else ROOT / candidate).resolve()
+    if not resolved.is_relative_to(ROOT):
+        raise ValueError("Путь должен находиться внутри каталога проекта.")
+    return resolved
 
 
 def read_json(path: Path) -> dict[str, Any]:
@@ -222,7 +232,9 @@ def generate_topics() -> list[dict[str, Any]]:
     history.extend(accepted)
     write_json(HISTORY_PATH, {"schema_version": 1, "items": history})
     output = {"date": today, "topics": accepted, "approval_required": True}
-    write_json(SELECTED_DIR / f"topics-{today}.json", output)
+    run_stamp = dt.datetime.now(dt.timezone.utc).strftime("%H%M%S")
+    output_path = SELECTED_DIR / f"topics-{today}-{run_stamp}-{uuid.uuid4().hex[:8]}.json"
+    write_json(output_path, output)
     print(json.dumps(output, ensure_ascii=False, indent=2))
     return accepted
 
@@ -256,7 +268,7 @@ def main() -> int:
         if args.command == "generate":
             generate_topics()
         else:
-            write_draft((ROOT / args.file).resolve(), args.topic)
+            write_draft(safe_project_path(args.file), args.topic)
     except Exception as exc:
         print(f"ОШИБКА: {exc}", file=sys.stderr)
         return 1

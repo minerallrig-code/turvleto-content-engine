@@ -10,6 +10,14 @@ spec.loader.exec_module(engine)
 
 
 class ContentEngineTests(unittest.TestCase):
+    def test_safe_project_path_accepts_project_file(self):
+        resolved = engine.safe_project_path("content/selected/topics.json")
+        self.assertTrue(resolved.is_relative_to(engine.ROOT))
+
+    def test_safe_project_path_rejects_parent_traversal(self):
+        with self.assertRaises(ValueError):
+            engine.safe_project_path("../../outside.json")
+
     def test_normalize_yo_and_punctuation(self):
         self.assertEqual(engine.normalize("Ёлка — НЯЧАНГ!"), "елка нячанг")
 
