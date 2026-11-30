@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import html
+import http.client
 import ipaddress
 from html.parser import HTMLParser
 import json
@@ -81,6 +82,21 @@ def classify_page_relevance(page_text: str, topic: dict[str, Any]) -> dict[str, 
     }
 
 
+def _resolve_public_addresses(host: str, port: int) -> list[ipaddress.IPv4Address | ipaddress.IPv6Address]:
+    """Resolve and validate addresses; connections use these IPs without another DNS lookup."""
+    normalized = host.rstrip(".").encode("idna").decode("ascii")
+    try:
+        addresses = [ipaddress.ip_address(normalized)]
+    except ValueError:
+        if normalized.lower() in {"localhost", "localhost.localdomain"} or "." not in normalized:
+            raise ValueError("Local or unqualified hostnames are not allowed.")
+        resolved = socket.getaddrinfo(normalized, port, type=socket.SOCK_STREAM)
+        addresses = list({ipaddress.ip_address(item[4][0]) for item in resolved})
+    if not addresses or any(not address.is_global for address in addresses):
+        raise ValueError("URL resolves to a non-public IP address.")
+    return addresses
+
+
 def validate_public_http_url(url: str) -> urllib.parse.SplitResult:
     """Reject non-HTTP URLs, credentials, unusual ports and non-public destinations."""
     parsed = urllib.parse.urlsplit(url)
@@ -94,18 +110,51 @@ def validate_public_http_url(url: str) -> urllib.parse.SplitResult:
         raise ValueError("Invalid URL port.") from exc
     if port not in (None, 80, 443):
         raise ValueError("Only standard HTTP/HTTPS ports are allowed.")
-
-    host = parsed.hostname.rstrip(".").encode("idna").decode("ascii")
-    try:
-        addresses = {ipaddress.ip_address(host)}
-    except ValueError:
-        if host.lower() in {"localhost", "localhost.localdomain"} or "." not in host:
-            raise ValueError("Local or unqualified hostnames are not allowed.")
-        resolved = socket.getaddrinfo(host, port or (443 if parsed.scheme == "https" else 80), type=socket.SOCK_STREAM)
-        addresses = {ipaddress.ip_address(item[4][0]) for item in resolved}
-    if not addresses or any(not address.is_global for address in addresses):
-        raise ValueError("URL resolves to a non-public IP address.")
+    _resolve_public_addresses(parsed.hostname, port or (443 if parsed.scheme == "https" else 80))
     return parsed
+
+
+class _PinnedHTTPConnection(http.client.HTTPConnection):
+    """Connect to a validated IP directly, avoiding a second DNS lookup."""
+
+    def connect(self) -> None:
+        addresses = _resolve_public_addresses(self.host, self.port)
+        last_error: OSError | None = None
+        for address in addresses:
+            try:
+                self.sock = socket.create_connection(
+                    (str(address), self.port), self.timeout, self.source_address
+                )
+                return
+            except OSError as exc:
+                last_error = exc
+        if last_error:
+            raise last_error
+        raise OSError("No public address available for connection.")
+
+
+class _PinnedHTTPSConnection(_PinnedHTTPConnection):
+    def __init__(self, *args: Any, context=None, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        import ssl
+        self._context = context or ssl.create_default_context()
+
+    def connect(self) -> None:
+        super().connect()
+        self.sock = self._context.wrap_socket(self.sock, server_hostname=self.host)
+
+
+class PinnedHTTPHandler(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(_PinnedHTTPConnection, req)
+
+
+class PinnedHTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(
+            lambda host, **kwargs: _PinnedHTTPSConnection(host, context=self._context, **kwargs),
+            req,
+        )
 
 
 class SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -136,6 +185,8 @@ def check_url(url: str, timeout: int = 12, topic: dict[str, Any] | None = None) 
     try:
         opener = urllib.request.build_opener(
             urllib.request.ProxyHandler({}),
+            PinnedHTTPHandler(),
+            PinnedHTTPSHandler(),
             SafeRedirectHandler(),
         )
         with opener.open(request, timeout=timeout) as response:
