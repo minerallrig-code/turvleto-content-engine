@@ -42,6 +42,26 @@ class SourceSafetyTests(unittest.TestCase):
         parsed = checker.validate_public_http_url("https://example.com/")
         self.assertEqual(parsed.hostname, "example.com")
 
+
+    @patch.object(checker.socket, "create_connection")
+    @patch.object(checker.socket, "getaddrinfo")
+    def test_pinned_connection_uses_validated_ip(self, resolver, connect):
+        resolver.return_value = [(2, 1, 6, "", ("93.184.216.34", 80))]
+        connection = checker._PinnedHTTPConnection("example.com", 80, timeout=3)
+        connection.connect()
+        connect.assert_called_once()
+        self.assertEqual(connect.call_args.args[0], ("93.184.216.34", 80))
+        connection.close()
+
+    @patch.object(checker.socket, "create_connection")
+    @patch.object(checker.socket, "getaddrinfo")
+    def test_pinned_connection_blocks_rebinding_to_private_ip(self, resolver, connect):
+        resolver.return_value = [(2, 1, 6, "", ("10.0.0.8", 80))]
+        connection = checker._PinnedHTTPConnection("example.com", 80, timeout=3)
+        with self.assertRaises(ValueError):
+            connection.connect()
+        connect.assert_not_called()
+
     def test_check_url_returns_blocked_for_loopback(self):
         result = checker.check_url("http://127.0.0.1/")
         self.assertFalse(result["reachable"])
