@@ -118,6 +118,12 @@ def check_url(url: str, timeout: int = 12, topic: dict[str, Any] | None = None) 
     if not isinstance(url, str) or not url.strip():
         return {"url": url or "", "reachable": False, "status": "empty_url"}
     try:
+        preliminary = urllib.parse.urlsplit(url)
+    except ValueError:
+        return {"url": url, "reachable": False, "status": "invalid_url"}
+    if preliminary.scheme.lower() not in {"http", "https"} or not preliminary.hostname:
+        return {"url": url, "reachable": False, "status": "invalid_url"}
+    try:
         parsed = validate_public_http_url(url)
     except (ValueError, UnicodeError, socket.gaierror, OSError):
         return {"url": url, "reachable": False, "status": "blocked_url"}
